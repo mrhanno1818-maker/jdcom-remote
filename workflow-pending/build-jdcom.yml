@@ -169,12 +169,9 @@ jobs:
         shell: bash
         run: |
           rm -rf /c/vcpkg-jdcom
-          mkdir -p /c/vcpkg-jdcom
+          git clone https://github.com/microsoft/vcpkg.git /c/vcpkg-jdcom
           cd /c/vcpkg-jdcom
-          git init -q
-          git remote add origin https://github.com/microsoft/vcpkg.git
-          git fetch --depth 1 origin "$VCPKG_COMMIT_ID"
-          git checkout -q FETCH_HEAD
+          git checkout -q "$VCPKG_COMMIT_ID"
           cmd.exe //c bootstrap-vcpkg.bat -disableMetrics
           test -f vcpkg.exe
           echo "VCPKG_ROOT=C:/vcpkg-jdcom" >> "$GITHUB_ENV"
