@@ -166,11 +166,19 @@ jobs:
           components: rustfmt
 
       - name: Setup vcpkg
-        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
-        with:
-          vcpkgDirectory: C:\vcpkg
-          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: true
+        shell: bash
+        run: |
+          rm -rf /c/vcpkg-jdcom
+          mkdir -p /c/vcpkg-jdcom
+          cd /c/vcpkg-jdcom
+          git init -q
+          git remote add origin https://github.com/microsoft/vcpkg.git
+          git fetch --depth 1 origin "$VCPKG_COMMIT_ID"
+          git checkout -q FETCH_HEAD
+          cmd.exe //c bootstrap-vcpkg.bat -disableMetrics
+          test -f vcpkg.exe
+          echo "VCPKG_ROOT=C:/vcpkg-jdcom" >> "$GITHUB_ENV"
+          "C:/vcpkg-jdcom/vcpkg.exe" version
 
       - name: Install vcpkg dependencies
         working-directory: rustdesk-src
@@ -179,7 +187,7 @@ jobs:
           VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
           VCPKG_BINARY_SOURCES: clear
         run: |
-          if ! "$VCPKG_ROOT/vcpkg" \
+          if ! "$VCPKG_ROOT/vcpkg.exe" \
             install \
             --triplet x64-windows-static \
             --x-install-root="$VCPKG_ROOT/installed"; then
