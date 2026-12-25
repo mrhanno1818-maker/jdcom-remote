@@ -1,0 +1,278 @@
+name: Build JDCOM 원격 (RustDesk 1.5.5, Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "branding/**"
+      - ".github/workflows/build-jdcom.yml"
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.75"
+  FLUTTER_VERSION: "3.24.5"
+  BRIDGE_FLUTTER_VERSION: "3.22.3"
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465d675a822ed0d"
+
+jobs:
+  bridge:
+    name: Generate flutter-rust bridge
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Clone RustDesk 1.5.5 source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: 1.5.5
+          path: rustdesk-src
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake curl gcc git g++ libclang-dev libgtk-3-dev llvm-dev nasm ninja-build pkg-config wget
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-unknown-linux-gnu
+          components: rustfmt
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.BRIDGE_FLUTTER_VERSION }}
+          cache: false
+
+      - name: Install flutter-rust bridge deps
+        working-directory: rustdesk-src
+        shell: bash
+        run: |
+          cargo install cargo-expand --version 1.0.95 --locked
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features "uuid" --locked
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+
+      - name: Run flutter rust bridge
+        working-directory: rustdesk-src
+        shell: bash
+        run: |
+          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+
+      - name: Stage bridge outputs
+        shell: bash
+        run: |
+          mkdir -p bridge-out/src bridge-out/flutter/lib bridge-out/flutter/macos/Runner bridge-out/flutter/ios/Runner
+          cp rustdesk-src/src/bridge_generated.rs bridge-out/src/
+          cp rustdesk-src/src/bridge_generated.io.rs bridge-out/src/
+          cp rustdesk-src/flutter/lib/generated_bridge.dart bridge-out/flutter/lib/
+          cp rustdesk-src/flutter/lib/generated_bridge.freezed.dart bridge-out/flutter/lib/
+          cp rustdesk-src/flutter/macos/Runner/bridge_generated.h bridge-out/flutter/macos/Runner/
+          cp rustdesk-src/flutter/ios/Runner/bridge_generated.h bridge-out/flutter/ios/Runner/
+
+      - name: Upload bridge artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge-artifact
+          path: bridge-out/
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64 portable
+    needs: bridge
+    runs-on: windows-2022
+    steps:
+      - name: Checkout branding repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Clone RustDesk 1.5.5 source with submodules
+        shell: bash
+        run: git clone --depth 1 --branch 1.5.5 --recurse-submodules --shallow-submodules https://github.com/rustdesk/rustdesk.git rustdesk-src
+
+      - name: Download generated bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: rustdesk-src
+
+      - name: Apply JDCOM branding
+        run: python branding/apply_branding.py rustdesk-src
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Flutter SDK 3.24.5
+        shell: pwsh
+        run: |
+          $flutterRoot = "C:\hostedtoolcache\windows\flutter\stable-${{ env.FLUTTER_VERSION }}-x64"
+          if (-not (Test-Path "$flutterRoot\bin\flutter.bat")) {
+            $zip = "$env:RUNNER_TEMP\flutter_windows_${{ env.FLUTTER_VERSION }}-stable.zip"
+            $extract = "$env:RUNNER_TEMP\flutter-extract"
+            Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${{ env.FLUTTER_VERSION }}-stable.zip" -OutFile $zip
+            New-Item -ItemType Directory -Force -Path $extract | Out-Null
+            tar.exe -xf $zip -C $extract
+            if ($LASTEXITCODE -ne 0) { throw "flutter zip extract failed: $LASTEXITCODE" }
+            New-Item -ItemType Directory -Force -Path $flutterRoot | Out-Null
+            Copy-Item -Path "$extract\flutter\*" -Destination $flutterRoot -Recurse -Force
+          }
+          "FLUTTER_ROOT=$flutterRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$flutterRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$flutterRoot\bin\flutter.bat" --version
+          if ($LASTEXITCODE -ne 0) { throw "flutter --version failed: $LASTEXITCODE" }
+
+      - name: Replace engine with RustDesk custom Flutter engine
+        shell: pwsh
+        run: |
+          $flutterRoot = $env:FLUTTER_ROOT
+          & "$flutterRoot\bin\flutter.bat" doctor -v
+          & "$flutterRoot\bin\flutter.bat" precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          $engineDir = Join-Path $flutterRoot "bin\cache\artifacts\engine\windows-x64-release"
+          if (-not (Test-Path $engineDir)) { throw "Flutter engine dir not found: $engineDir" }
+          Copy-Item -Path windows-x64-release\* -Destination $engineDir -Recurse -Force
+
+      - name: Patch Flutter dropdown menu
+        working-directory: rustdesk-src
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: rustdesk-src/flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Install vcpkg dependencies
+        working-directory: rustdesk-src
+        shell: bash
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+          VCPKG_BINARY_SOURCES: clear
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" \
+            install \
+            --triplet x64-windows-static \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r f; do
+              echo "$f:"; echo "======"; cat "$f"; echo "======"; echo ""
+            done
+            exit 1
+          fi
+
+      - name: Build RustDesk Flutter Windows x64
+        working-directory: rustdesk-src
+        shell: pwsh
+        run: |
+          python .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          if ($LASTEXITCODE -ne 0) { throw "build.py failed: $LASTEXITCODE" }
+          Move-Item .\flutter\build\windows\x64\runner\Release .\rustdesk
+          Rename-Item .\rustdesk\rustdesk.exe 'JDCOM-Remote.exe'
+
+          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 mismatch' }
+          Expand-Archive usbmmidd_v2.zip -DestinationPath .
+          Remove-Item -Path usbmmidd_v2\Win32 -Recurse
+          Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
+          Move-Item -Force .\usbmmidd_v2 .\rustdesk\
+
+          try {
+            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip -OutFile rustdesk_printer_driver_v4-1.4.zip
+            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip -OutFile printer_driver_adapter.zip
+            $checksum_driver = 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5'
+            $downloadsum_driver = Get-FileHash -Path rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256
+            $checksum_adapter = 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781'
+            $downloadsum_adapter = Get-FileHash -Path printer_driver_adapter.zip -Algorithm SHA256
+            if ($checksum_driver -eq $downloadsum_driver.Hash -and $checksum_adapter -eq $downloadsum_adapter.Hash) {
+              Expand-Archive rustdesk_printer_driver_v4-1.4.zip -DestinationPath .
+              New-Item -ItemType Directory -Force -Path .\rustdesk\drivers | Out-Null
+              Move-Item -Force .\rustdesk_printer_driver_v4-1.4 .\rustdesk\drivers\RustDeskPrinterDriver
+              Expand-Archive printer_driver_adapter.zip -DestinationPath .
+              Move-Item -Force .\printer_driver_adapter.dll .\rustdesk\
+            } else {
+              Write-Output "::error::printer driver checksum mismatch"
+              exit 1
+            }
+          } catch {
+            Write-Host "Ignore the printer driver error."
+          }
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Build RustDeskTempTopMostWindow helper
+        working-directory: rustdesk-src
+        shell: pwsh
+        run: |
+          git clone https://github.com/rustdesk-org/RustDeskTempTopMostWindow
+          Set-Location RustDeskTempTopMostWindow
+          git checkout ecd8d6a139eee76845ea66423fb739af450fda90
+          msbuild WindowInjection/WindowInjection.vcxproj -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed: $LASTEXITCODE" }
+          Copy-Item .\WindowInjection\x64\Release\WindowInjection.dll ..\rustdesk\WindowInjection.dll
+
+      - name: Verify branding is present in built payload
+        working-directory: rustdesk-src
+        shell: pwsh
+        run: |
+          $dll = [System.IO.File]::ReadAllBytes((Resolve-Path '.\rustdesk\librustdesk.dll'))
+          $text = [System.Text.Encoding]::UTF8.GetString($dll)
+          foreach ($needle in @('jdcom.synology.me', 'eOPjodKCJYapGl2EXyazyN6BCfbQuZ3P9Ya9WIgChyw=', 'JDCOM 원격', 'JDCOM-Remote')) {
+            if (-not $text.Contains($needle)) { throw "Branding string missing from librustdesk.dll: $needle" }
+          }
+          foreach ($asset in @('icon.ico','icon.png','logo.png','logo_light.png','logo_dark.png')) {
+            if (-not (Test-Path ".\rustdesk\data\flutter_assets\assets\$asset")) { throw "Missing branded asset: $asset" }
+          }
+          Write-Output "Branding verification OK"
+
+      - name: Build self-extracted portable exe
+        working-directory: rustdesk-src
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          python -m pip install -r requirements.txt
+          python ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/JDCOM-Remote.exe
+          popd
+          mkdir -p ./out
+          mv ./target/release/rustdesk-portable-packer.exe "./out/JDCOM-Remote-1.5.5-x64.exe"
+          sha256sum "./out/JDCOM-Remote-1.5.5-x64.exe" | tee out/SHA256SUMS.txt
+          ls -lh ./out
+
+      - name: Upload Windows portable exe
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: JDCOM-Remote-Windows-x64
+          path: |
+            rustdesk-src/out/JDCOM-Remote-1.5.5-x64.exe
+            rustdesk-src/out/SHA256SUMS.txt
+          if-no-files-found: error
