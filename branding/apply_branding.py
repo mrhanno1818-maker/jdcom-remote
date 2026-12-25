@@ -9,6 +9,12 @@ from pathlib import Path
 import shutil
 import sys
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
 RES = HERE / "res"
