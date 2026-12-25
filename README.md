@@ -17,4 +17,4 @@ RustDesk는 AGPL-3.0 오픈소스 소프트웨어이며, 이 저장소는 빌드
 
 Actions 탭 → `Build JDCOM 원격 (RustDesk 1.5.5, Windows x64)` → Run workflow
 (또는 `gh workflow run build-jdcom.yml`). 결과 아티팩트:
-`JDCOM-Remote-Windows-x64` (안에 `JDCOM_원격_1.5.5_x64.exe`, `SHA256SUMS.txt`).
+`JDCOM-Remote-Windows-x64` (안에 `JDCOM-Remote-1.5.5-x64.exe`, `SHA256SUMS.txt`).
