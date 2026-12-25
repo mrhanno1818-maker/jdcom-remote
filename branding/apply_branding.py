@@ -173,10 +173,14 @@ pub fn get_display_app_name() -> String {
     APP_DISPLAY_NAME.to_owned()
 }
 
-// Exported marker so build verification can find the UTF-8 display name in the DLL.
+// Exported markers so build verification can find the branding strings in the DLL.
 #[used]
 #[no_mangle]
 pub static JDCOM_DISPLAY_NAME_UTF8: &str = APP_DISPLAY_NAME;
+
+#[used]
+#[no_mangle]
+pub static JDCOM_INTERNAL_NAME_UTF8: &str = "JDCOM-Remote";
 """,
                 "APP_DISPLAY_NAME helper",
             )
